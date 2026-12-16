@@ -2,7 +2,7 @@
 
 LaTeX Studio dibangun di atas karya orang lain. File ini mencatat library,
 program, dan aset pihak lain yang dipakai, beserta pembuat dan lisensinya.
-Repo ini belum punya file LICENSE sendiri.
+Kode proyek ini sendiri berlisensi MIT (lihat [LICENSE](LICENSE)).
 
 Setiap kali menambah library, program, font, atau gambar dari pihak lain,
 tambahkan juga ke file ini di PR yang sama.
