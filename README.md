@@ -50,8 +50,9 @@ dari 9 proses -- `latex-studio.exe` 54 MB, sisanya proses WebView2. Kolom
 
 ```text
 main.go                       entry point Wails, wiring OnStartup/OnShutdown/Bind
-app.go                        struct App -- method public-nya dibind ke frontend (EnsureEngine, Compile, OpenDocument, SaveDocument, SaveDocumentAs, ExportPDF)
+app.go                        struct App -- method public-nya dibind ke frontend (EnsureEngine, Compile, ProjectFiles, OpenDocument, ReadDocument, SaveDocument, SaveDocumentAs, ExportPDF)
 app_test.go                   unit test untuk SaveDocument, atomicWriteFile, dan bagian ExportPDF tanpa dialog (lihat ROADMAP.md)
+internal/project/             mencari file yang dipanggil dokumen dan dokumen utamanya
 internal/tectonic/            bootstrap (unduh+ekstrak) dan eksekusi Tectonic
 frontend/src/main.js           editor CodeMirror, debounce compile, render PDF, toolbar Buka/Simpan/Simpan sebagai
 frontend/src/style.css         layout split-pane + toolbar
@@ -142,8 +143,22 @@ Toolbar (Baru/Buka/Simpan/Simpan sebagai) dan keyboard shortcut standar
 (Ctrl+O, Ctrl+S, Ctrl+Shift+S) lewat dialog file native
 (`wailsruntime.OpenFileDialog`/`SaveFileDialog`). Judul dokumen di toolbar
 menampilkan nama file dan titik (`•`) kalau ada perubahan belum disimpan.
-Menutup aplikasi TIDAK PERNAH mencegah/mengingatkan soal perubahan belum
-disimpan pada increment ini -- lihat ROADMAP.md.
+Menutup aplikasi selagi ada perubahan yang belum disimpan selalu ditanya dulu.
+
+## Dokumen dari beberapa file
+
+File yang dipanggil dokumen (`\input`, `\include`, `\subfile`, `\bibliography`,
+`\addbibresource`, `\includegraphics`, serta `.cls`/`.sty` buatan sendiri) muncul
+di daftar sebelah kiri. Klik untuk mengeditnya; gambar hanya ditampilkan namanya.
+
+- Bab baru: tulis `\input{bab/tiga}` di dokumen utama, lalu klik `bab/tiga.tex`
+  yang bertanda "belum ada". File dan foldernya dibuat saat disimpan.
+- Pratinjau memakai isi yang belum disimpan. **Simpan** menulis semua file yang
+  berubah; **Simpan sebagai** hanya untuk dokumen utama.
+- Membuka satu bab otomatis membuka dokumen utamanya: dicari di folder yang sama
+  sampai dua tingkat di atasnya, atau dari baris `% !TEX root = ../skripsi.tex`.
+- Kompilasi berjalan di folder sementara. Folder dokumen hanya ditulisi saat
+  disimpan.
 
 ## Export PDF
 
@@ -162,21 +177,12 @@ biar pun belum ada huruf setelah `\`.
 
 ## Batasan pada increment ini (lihat ROADMAP.md untuk detail)
 
-- **Satu dokumen, satu file** -- tidak ada multi-tab, tidak ada `\input`/
-  `\include` lintas file, tidak ada dukungan asset (gambar, bibliografi).
-- **Tidak ada peringatan menutup aplikasi dengan perubahan belum
-  disimpan** -- indikator titik di judul adalah satu-satunya sinyal.
-- Format PDF/JSON compile dan toolbar save/open/ekspor diverifikasi lewat
-  build + screenshot aplikasi sungguhan, TAPI klik tombol Buka/Simpan/
-  Ekspor PDF dan popup autocomplete lewat interaksi terprogram (koordinat
-  mouse/keystroke sintetis) belum berhasil diverifikasi -- lihat
-  CHANGELOG.md/ROADMAP.md untuk detail keterbatasan otomasi GUI ini.
-  `internal/tectonic` dan bagian `app.go` yang tidak
-  butuh dialog (`SaveDocument`, `atomicWriteFile`, penolakan awal
-  `ExportPDF`, lihat `app_test.go`) sudah punya unit test;
-  `Ensure`/`Compile`/`OpenDocument`/`SaveDocumentAs`/`ExportPDF` (bagian
-  yang menampilkan dialog) masih belum ada
-  automated test sama sekali, lihat ROADMAP.md.
+- **Satu dokumen per jendela**: belum ada tab untuk beberapa dokumen. File di
+  luar folder dokumen utama baru ikut pratinjau sesudah disimpan, dan nama file
+  yang berasal dari makro tidak muncul di daftar.
+- `biblatex` bawaannya memakai Biber, yang tidak ikut dengan Tectonic. Pakai
+  `\bibliography` atau `backend=bibtex`.
+- Dialog pilih file dan popup autocomplete belum diuji otomatis.
 - **`latex-studio.exe` (BUKAN installer-nya) tidak menampilkan metadata
   versi lewat PowerShell `Get-Item .VersionInfo`/.NET `FileVersionInfo`**
   -- CompanyName/ProductName/dst. semua kosong biar pun sudah diisi lewat

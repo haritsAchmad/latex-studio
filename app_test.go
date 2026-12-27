@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"latex-studio/internal/project"
 )
 
 // TestSaveDocument menguji SaveDocument secara hermetik -- fungsi ini
@@ -136,5 +139,74 @@ func TestExportPDF_EmptyRejectedBeforeDialog(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "compile") {
 		t.Errorf("ExportPDF() error = %q, ingin menyarankan compile dulu", err.Error())
+	}
+}
+
+// Kompilasi sungguhan dari cache lokal; dilewati bila Tectonic belum terpasang.
+func TestCompileBanyakFile(t *testing.T) {
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		t.Skip(err)
+	}
+	bin := filepath.Join(cache, "latex-studio", "bin", "tectonic.exe")
+	if _, err := os.Stat(bin); err != nil {
+		t.Skip("Tectonic belum terpasang")
+	}
+	if os.Getenv("LATEX_STUDIO_LIVE") == "" {
+		t.Skip("atur LATEX_STUDIO_LIVE=1; paket yang belum ada di cache akan diunduh")
+	}
+	dir := filepath.Join(t.TempDir(), "skripsi ku")
+	files := map[string]string{"skripsi ku.tex": "versi lama", "bab/satu.tex": "versi disk", "bab/dua.tex": "bab dua"}
+	for name, content := range files {
+		if err := (&App{}).SaveDocument(filepath.Join(dir, name), content); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := &App{ctx: context.Background(), engineBin: bin, workDir: t.TempDir()}
+	doc := Document{
+		Path:    filepath.Join(dir, "skripsi ku.tex"),
+		Source:  `\documentclass{article}\begin{document}\input{bab/satu} \input{bab/dua} \input{baru}\end{document}`,
+		Buffers: []project.Buffer{{Path: filepath.Join(dir, "bab", "satu.tex"), Content: `\typeout{BELUMDISIMPAN}satu`}, {Path: filepath.Join(dir, "baru.tex"), Content: `\typeout{FILEBARU}baru`}},
+	}
+	res, err := a.Compile(doc)
+	if err != nil || !res.Ok || !strings.HasPrefix(string(res.PDF), "%PDF") {
+		t.Fatalf("gagal: %v\n%s", err, res.Log)
+	}
+	for _, want := range []string{"BELUMDISIMPAN", "FILEBARU", "bab/dua"} {
+		if !strings.Contains(res.Log, want) {
+			t.Errorf("log tidak memuat %s:\n%s", want, res.Log)
+		}
+	}
+	// Buffer yang sudah tidak ada tidak boleh menutupi file asli.
+	doc.Buffers = nil
+	if res, _ = a.Compile(doc); res.Ok || strings.Contains(res.Log, "BELUMDISIMPAN") {
+		t.Errorf("sisa kompilasi lama masih terpakai:\n%s", res.Log)
+	}
+	if b, _ := os.ReadFile(doc.Path); string(b) != "versi lama" {
+		t.Errorf("file asli berubah: %q", b)
+	}
+	if list, _ := os.ReadDir(dir); len(list) != 2 {
+		t.Errorf("folder asli ketambahan file: %v", list)
+	}
+}
+
+func TestDocumentInput(t *testing.T) {
+	dir := t.TempDir()
+	in := Document{Path: filepath.Join(dir, "a.tex"), Buffers: []project.Buffer{{Path: filepath.Join(dir, "bab", "x.tex"), Content: "x"}, {Path: filepath.Join(dir, "..", "luar.tex"), Content: "y"}}}.input()
+	if in.Name != "a.tex" || in.Dir != dir || len(in.Overlay) != 1 || in.Overlay[filepath.Join("bab", "x.tex")] != "x" {
+		t.Errorf("%+v", in)
+	}
+	if in := (Document{Source: "x"}).input(); in.Name != "main.tex" || in.Dir != "" {
+		t.Errorf("%+v", in)
+	}
+}
+
+func TestReadDocument(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "x.tex")
+	if err := os.WriteFile(p, []byte{0xff, 0xfe, 'a'}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (&App{}).ReadDocument(p); err == nil || !strings.Contains(err.Error(), "UTF-8") {
+		t.Errorf("harus ditolak: %v", err)
 	}
 }

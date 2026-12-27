@@ -8,6 +8,23 @@ Semua perubahan penting pada proyek ini dicatat di sini. Format mengikuti
 
 ### Added
 
+- **Dokumen dari beberapa file** (27 Desember 2026): bab, daftar pustaka, dan
+  gambar yang dipanggil dokumen muncul di daftar samping, dan file teksnya bisa
+  diedit bergantian. Pratinjau memakai isi yang belum disimpan; Simpan menulis
+  semua yang berubah. Membuka satu bab ikut membuka dokumen utamanya.
+  - Kompilasi tetap di folder sementara. File yang belum disimpan ditaruh di sana,
+    sisanya dicari Tectonic di folder dokumen (`-Z search-path`), jadi folder
+    dokumen tidak pernah kejatuhan file sementara.
+  - Nama file berbentuk `//server/...` tidak pernah dicari, supaya dokumen orang
+    lain tidak membuat Windows menghubungi server itu.
+- **Peringatan saat aplikasi ditutup** dengan perubahan yang belum disimpan.
+- Jenis baris (CRLF/LF) file dipertahankan saat disimpan; tadinya selalu jadi LF.
+- Tectonic dijalankan tanpa jendela konsol.
+- Diuji: unit test, kompilasi sungguhan (`LATEX_STUDIO_LIVE=1 go test .`), dan
+  aplikasi aslinya lewat DevTools: buka bab, ketik, bab baru, simpan, file diubah
+  dari luar, undo per file, dan menutup aplikasi. Ketikan dan klik yang di bawah
+  tercatat belum terverifikasi kini sudah. Dialog pilih file belum diuji otomatis.
+
 - **Installer NSIS**: NSIS dipasang (`scoop bucket add extras && scoop
   install extras/nsis`), `wails.json` diisi field `info` (companyName,
   productName, productVersion, copyright, comments -- sebelumnya kosong,

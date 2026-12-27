@@ -18,10 +18,22 @@ export function OpenDocument() {
   return window['go']['main']['App']['OpenDocument']();
 }
 
+export function ProjectFiles(arg1) {
+  return window['go']['main']['App']['ProjectFiles'](arg1);
+}
+
+export function ReadDocument(arg1) {
+  return window['go']['main']['App']['ReadDocument'](arg1);
+}
+
 export function SaveDocument(arg1, arg2) {
   return window['go']['main']['App']['SaveDocument'](arg1, arg2);
 }
 
 export function SaveDocumentAs(arg1) {
   return window['go']['main']['App']['SaveDocumentAs'](arg1);
+}
+
+export function SetUnsaved(arg1) {
+  return window['go']['main']['App']['SetUnsaved'](arg1);
 }

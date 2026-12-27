@@ -31,20 +31,7 @@
       manual sebelumnya, ~0.5s) dan PDF-nya tampil benar di preview pane
       dengan title, author area, dan rumus matematika ter-render dengan
       benar.
-- [ ] **Belum diverifikasi langsung**: auto-recompile yang dipicu
-      KETIKAN (debounce di `EditorView.updateListener`) -- percobaan
-      mengirim keystroke terprogram (Windows `SendKeys` maupun COM
-      `WScript.Shell.AppActivate`) ke jendela aplikasi TIDAK sampai ke
-      elemen contenteditable CodeMirror di dalam WebView2 (keterbatasan
-      umum: WebView2/Chromium modern tidak selalu merespons pesan
-      Win32 `WM_CHAR`/`WM_KEYDOWN` sintetis lewat jalur input klasik
-      seperti kontrol native). Path kode compile yang dipicu debounce
-      MEMANGGIL FUNGSI YANG SAMA PERSIS (`runCompile`) dengan yang sudah
-      terbukti jalan saat startup, jadi risikonya dinilai rendah -- tapi
-      tetap dicatat jujur sebagai belum dibuktikan lewat interaksi
-      sungguhan, bukan diklaim teruji penuh. Verifikasi mendatang butuh
-      driver berbasis WebView2 DevTools Protocol (setara Playwright, lihat
-      catatan `run` skill di sesi ini), bukan `SendKeys`.
+- [x] Auto-recompile dari ketikan diverifikasi di aplikasi asli (27 Desember 2026)
 - [x] **Hardening keamanan/robustness `internal/tectonic` dan `app.go`**
       -- tiga temuan dari code review sebelum commit pertama, semuanya
       diperbaiki dan diverifikasi ulang (rebuild + screenshot, fast path
@@ -95,30 +82,8 @@
       (`TestSaveDocument`, `TestAtomicWriteFile`). `git diff --check`
       SEKARANG BENAR-BENAR bersih (exit 0) -- klaim "bersih" pada laporan
       sebelum perbaikan Security TIDAK AKURAT, lihat CHANGELOG.md.
-- [ ] **Belum diverifikasi lewat interaksi sungguhan**: klik tombol
-      Buka/Simpan (memicu dialog file native) dan alur simpan/buka
-      end-to-end. Percobaan mengklik lewat koordinat mouse sintetis
-      (`mouse_event` + `SetCursorPos`, sudah dikoreksi untuk DPI scaling
-      lewat `SetProcessDpiAwarenessContext`) TIDAK presisi -- klik yang
-      dimaksudkan ke tombol "Buka" malah jatuh di area editor,
-      kemungkinan karena WebView2/Chromium me-render tata letak dengan
-      cara yang tidak 1:1 dengan asumsi koordinat proporsional dari
-      screenshot sebelumnya. Sama seperti keterbatasan `SendKeys` yang
-      sudah dicatat sebelumnya -- kode-nya sendiri straightforward
-      (event listener standar memanggil method Wails-bound yang
-      membungkus `wailsruntime.OpenFileDialog`/`SaveFileDialog`, API
-      Wails yang umum dipakai), tapi belum dibuktikan lewat klik
-      sungguhan. Verifikasi mendatang butuh driver WebView2 DevTools
-      Protocol yang bisa klik lewat DOM (`element.click()`) alih-alih
-      koordinat layar, sama seperti catatan verifikasi ketikan di atas.
-- [ ] Belum ada peringatan/pencegahan menutup APLIKASI (bukan cuma ganti
-      dokumen) selagi ada perubahan belum disimpan -- indikator dirty di
-      judul adalah satu-satunya sinyal saat ini. Butuh `OnBeforeClose`
-      (`options.App`, Go) yang menanyakan status dirty ke frontend
-      sebelum window benar-benar tertutup -- di luar cakupan increment
-      ini, SENGAJA tidak ditambah sekarang supaya tidak menambah
-      kompleksitas round-trip Go<->JS yang belum teruji cuma untuk fitur
-      pelengkap (dibanding kemampuan inti simpan/buka yang sudah ada).
+- [x] Klik Buka/Simpan dan alur simpan diverifikasi di aplikasi asli, kecuali dialog file native (27 Desember 2026)
+- [x] Peringatan menutup aplikasi dengan perubahan belum disimpan (27 Desember 2026)
 
 ## Export PDF
 
@@ -215,10 +180,7 @@
 
 ## Belum dikerjakan (di luar cakupan MVP ini)
 
-- [ ] **Multi-file project**: `\input`/`\include`, gambar/asset relatif,
-      bibliografi (`.bib`) -- `internal/tectonic.Compile` sudah menerima
-      `workDir` per sesi yang bisa jadi basis untuk ini, tapi UI-nya
-      (file tree, dst.) belum ada sama sekali.
+- [x] Dokumen dari beberapa file (27 Desember 2026)
 - [ ] **Multi-tab / multi-dokumen** dalam satu jendela aplikasi.
 - [ ] Sinkronisasi posisi kursor <-> halaman PDF (SyncTeX) -- Tectonic
       sudah punya flag `--synctex` yang belum dipakai.

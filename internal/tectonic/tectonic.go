@@ -430,25 +430,61 @@ type Result struct {
 	Ok  bool   `json:"ok"`
 }
 
-// Compile menulis source ke "main.tex" di dalam workDir (dibuat kalau
-// belum ada) lalu menjalankan Tectonic untuk mengompilasinya jadi PDF di
-// direktori yang sama. workDir sengaja per-dokumen (dikelola pemanggil,
-// lihat app.go) -- bukan cuma supaya file sementara tidak bentrok antar
-// kompilasi, tapi juga supaya asset relatif dokumen (gambar, dst. -- belum
-// didukung UI pada increment ini, lihat ROADMAP.md) punya working
-// directory yang konsisten untuk pengembangan berikutnya.
-func Compile(ctx context.Context, binPath, source, workDir string) (Result, error) {
+// Input adalah satu dokumen untuk dikompilasi. Overlay berisi file lain yang
+// belum disimpan (nama relatif -> isi); Dir folder aslinya, tempat file yang
+// tidak ada di Overlay dicari. Dir kosong berarti dokumen berdiri sendiri.
+type Input struct {
+	Name    string
+	Source  string
+	Overlay map[string]string
+	Dir     string
+}
+
+// Compile menulis dokumen dan Overlay ke workDir lalu mengompilasinya di sana.
+// Folder asli tidak pernah ditulisi. workDir dikosongkan dulu supaya sisa
+// kompilasi sebelumnya tidak menutupi file asli, jadi harus folder khusus
+// milik pemanggil (lihat app.go).
+func Compile(ctx context.Context, binPath string, in Input, workDir string) (Result, error) {
 	if err := os.MkdirAll(workDir, 0o755); err != nil {
 		return Result{}, fmt.Errorf("buat direktori kerja %s: %w", workDir, err)
 	}
-	texPath := filepath.Join(workDir, "main.tex")
-	if err := os.WriteFile(texPath, []byte(source), 0o644); err != nil {
-		return Result{}, fmt.Errorf("tulis %s: %w", texPath, err)
+	old, err := os.ReadDir(workDir)
+	if err != nil {
+		return Result{}, fmt.Errorf("baca direktori kerja %s: %w", workDir, err)
+	}
+	for _, e := range old {
+		if err := os.RemoveAll(filepath.Join(workDir, e.Name())); err != nil {
+			return Result{}, fmt.Errorf("kosongkan direktori kerja: %w", err)
+		}
+	}
+	files := map[string]string{in.Name: in.Source}
+	for name, content := range in.Overlay {
+		if name != in.Name {
+			files[name] = content
+		}
+	}
+	for name, content := range files {
+		if !filepath.IsLocal(name) {
+			return Result{}, fmt.Errorf("nama file %q keluar dari direktori kerja", name)
+		}
+		path := filepath.Join(workDir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return Result{}, fmt.Errorf("buat folder untuk %s: %w", name, err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			return Result{}, fmt.Errorf("tulis %s: %w", path, err)
+		}
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, compileTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, binPath, "-p", "--color", "never", "-o", workDir, texPath)
+	args := []string{"-p", "--color", "never", "-o", workDir}
+	if in.Dir != "" {
+		// Dicari sesudah workDir, jadi isi yang belum disimpan didahulukan.
+		args = append(args, "-Z", "search-path="+in.Dir)
+	}
+	cmd := exec.CommandContext(ctx, binPath, append(args, filepath.Join(workDir, in.Name))...)
+	hideWindow(cmd)
 	var out strings.Builder
 	cmd.Stdout = &out
 	cmd.Stderr = &out
@@ -456,7 +492,7 @@ func Compile(ctx context.Context, binPath, source, workDir string) (Result, erro
 
 	res := Result{Log: out.String(), Ok: runErr == nil}
 	if runErr == nil {
-		pdfPath := filepath.Join(workDir, "main.pdf")
+		pdfPath := filepath.Join(workDir, strings.TrimSuffix(in.Name, filepath.Ext(in.Name))+".pdf")
 		pdf, err := os.ReadFile(pdfPath)
 		if err != nil {
 			return Result{}, fmt.Errorf("baca hasil PDF %s: %w", pdfPath, err)

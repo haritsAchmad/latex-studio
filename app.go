@@ -7,10 +7,12 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 
+	"latex-studio/internal/project"
 	"latex-studio/internal/tectonic"
 )
 
@@ -54,11 +56,8 @@ type App struct {
 	fileMu sync.Mutex
 
 	// workDir adalah direktori kerja SATU sesi aplikasi (dibuat di startup,
-	// dihapus di shutdown) tempat main.tex/main.pdf ditulis ulang setiap
-	// kompilasi. Sengaja satu direktori dipakai ulang, bukan direktori baru
-	// per kompilasi -- dokumen yang sedang diedit cuma satu pada increment
-	// ini (belum ada multi-tab/multi-file, lihat ROADMAP.md), jadi tidak
-	// ada risiko tabrakan nama.
+	// dihapus di shutdown) tempat dokumen, file lain yang belum disimpan,
+	// dan PDF-nya ditulis. Dikosongkan di awal tiap kompilasi.
 	//
 	// KOSONG kalau dan HANYA kalau startupErr != nil -- lihat startup di
 	// bawah. TIDAK PERNAH diisi os.TempDir() (root direktori temp OS)
@@ -78,6 +77,26 @@ type App struct {
 	// kompilasi berikutnya tidak perlu stat ulang CacheDir tiap saat --
 	// murni optimisasi, EnsureEngine sendiri sudah idempotent.
 	engineBin string
+
+	// unsaved dilaporkan frontend lewat SetUnsaved, dibaca beforeClose.
+	unsaved atomic.Bool
+}
+
+// SetUnsaved mencatat ada tidaknya perubahan yang belum disimpan.
+func (a *App) SetUnsaved(unsaved bool) { a.unsaved.Store(unsaved) }
+
+// beforeClose menahan jendela yang ditutup selagi ada perubahan belum disimpan.
+func (a *App) beforeClose(ctx context.Context) (prevent bool) {
+	if !a.unsaved.Load() {
+		return false
+	}
+	answer, err := wailsruntime.MessageDialog(ctx, wailsruntime.MessageDialogOptions{
+		Type:          wailsruntime.QuestionDialog,
+		Title:         "latex-studio",
+		Message:       "Ada perubahan yang belum disimpan. Tutup dan buang perubahannya?",
+		DefaultButton: "No",
+	})
+	return err != nil || answer != "Yes"
 }
 
 // NewApp creates a new App application struct
@@ -161,15 +180,43 @@ func (a *App) ensureEngineLocked() error {
 	return nil
 }
 
-// Compile menjalankan Tectonic terhadap source (isi lengkap dokumen .tex
-// dari editor) dan mengembalikan PDF hasilnya beserta log mentah Tectonic.
+// Document adalah dokumen utama beserta file lain yang belum disimpan. Path
+// kosong berarti dokumen utamanya belum pernah disimpan.
+type Document struct {
+	Path    string           `json:"path"`
+	Source  string           `json:"source"`
+	Buffers []project.Buffer `json:"buffers"`
+}
+
+// input menyiapkan kompilasi. File di luar folder dokumen utama tidak bisa
+// ditiru di workDir, jadi untuk itu yang dipakai versi di disk.
+func (d Document) input() tectonic.Input {
+	if d.Path == "" {
+		return tectonic.Input{Name: "main.tex", Source: d.Source}
+	}
+	in := tectonic.Input{Name: filepath.Base(d.Path), Source: d.Source, Dir: filepath.Dir(d.Path), Overlay: map[string]string{}}
+	for _, b := range d.Buffers {
+		if rel, err := filepath.Rel(in.Dir, b.Path); err == nil && filepath.IsLocal(rel) {
+			in.Overlay[rel] = b.Content
+		}
+	}
+	return in
+}
+
+// ProjectFiles mendaftar file yang dipanggil dokumen, termasuk yang belum ada.
+func (a *App) ProjectFiles(doc Document) []project.File {
+	return project.References(doc.Path, doc.Source, doc.Buffers)
+}
+
+// Compile menjalankan Tectonic terhadap isi editor dan mengembalikan PDF
+// hasilnya beserta log mentah Tectonic.
 // Error Go (gagal tulis file, Tectonic tidak ditemukan, dst.) BEDA dari
 // kompilasi LaTeX yang gagal karena salah syntax -- yang kedua tetap
 // dikembalikan sebagai Result sukses secara Go (err == nil) dengan
 // Result.Ok == false dan Result.Log berisi pesan error LaTeX-nya, supaya
 // frontend bisa menampilkan log itu ke operator, bukan cuma "compile
 // gagal" generik tanpa detail.
-func (a *App) Compile(source string) (tectonic.Result, error) {
+func (a *App) Compile(doc Document) (tectonic.Result, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.startupErr != nil {
@@ -180,7 +227,7 @@ func (a *App) Compile(source string) (tectonic.Result, error) {
 			return tectonic.Result{}, err
 		}
 	}
-	return tectonic.Compile(a.ctx, a.engineBin, source, a.workDir)
+	return tectonic.Compile(a.ctx, a.engineBin, doc.input(), a.workDir)
 }
 
 // OpenResult adalah hasil OpenDocument. Cancelled true (Path/Content
@@ -188,8 +235,12 @@ func (a *App) Compile(source string) (tectonic.Result, error) {
 // file -- frontend membedakan ini dari kegagalan sungguhan (file tidak
 // bisa dibaca, dst., yang jadi Go error biasa) supaya "batal buka file"
 // tidak menampilkan pesan error yang membingungkan.
+//
+// Main adalah dokumen utama yang memanggil file itu; sama dengan Path kalau
+// file itu sendiri dokumen utamanya.
 type OpenResult struct {
 	Path      string `json:"path"`
+	Main      string `json:"main"`
 	Content   string `json:"content"`
 	Cancelled bool   `json:"cancelled"`
 }
@@ -232,22 +283,37 @@ func (a *App) OpenDocument() (OpenResult, error) {
 		return OpenResult{Cancelled: true}, nil
 	}
 
+	content, err := readText(path)
+	if err != nil {
+		return OpenResult{}, err
+	}
+	return OpenResult{Path: path, Main: project.FindMain(path, content), Content: content}, nil
+}
+
+// ReadDocument membaca file lain milik dokumen yang sedang dibuka.
+func (a *App) ReadDocument(path string) (string, error) {
+	a.fileMu.Lock()
+	defer a.fileMu.Unlock()
+	return readText(path)
+}
+
+func readText(path string) (string, error) {
 	info, err := os.Stat(path)
 	if err != nil {
-		return OpenResult{}, fmt.Errorf("baca info %s: %w", path, err)
+		return "", fmt.Errorf("baca info %s: %w", path, err)
 	}
 	if info.Size() > maxOpenFileBytes {
-		return OpenResult{}, fmt.Errorf("%s berukuran %d byte, melebihi batas %d byte yang didukung latex-studio", path, info.Size(), maxOpenFileBytes)
+		return "", fmt.Errorf("%s berukuran %d byte, melebihi batas %d byte yang didukung latex-studio", path, info.Size(), maxOpenFileBytes)
 	}
 
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return OpenResult{}, fmt.Errorf("baca %s: %w", path, err)
+		return "", fmt.Errorf("baca %s: %w", path, err)
 	}
 	if !utf8.Valid(data) {
-		return OpenResult{}, fmt.Errorf("%s bukan teks UTF-8 valid -- latex-studio cuma mendukung dokumen .tex berenkoding UTF-8 pada increment ini, buka sudah ditolak supaya tidak berisiko menimpanya dengan versi yang rusak kalau disimpan lagi", path)
+		return "", fmt.Errorf("%s bukan teks UTF-8 valid -- latex-studio cuma mendukung dokumen .tex berenkoding UTF-8 pada increment ini, buka sudah ditolak supaya tidak berisiko menimpanya dengan versi yang rusak kalau disimpan lagi", path)
 	}
-	return OpenResult{Path: path, Content: string(data)}, nil
+	return string(data), nil
 }
 
 // SaveResult adalah hasil SaveDocumentAs -- Cancelled true (Path kosong)
@@ -297,6 +363,10 @@ func (a *App) SaveDocument(path, content string) error {
 
 	if path == "" {
 		return errors.New("path kosong -- dokumen belum pernah disimpan, panggil SaveDocumentAs dulu")
+	}
+	// Bab baru boleh berada di folder yang belum ada, misalnya bab/satu.tex.
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("buat folder untuk %s: %w", path, err)
 	}
 	if err := atomicWriteFile(path, []byte(content), 0o644); err != nil {
 		return fmt.Errorf("tulis %s: %w", path, err)

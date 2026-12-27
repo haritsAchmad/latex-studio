@@ -1,8 +1,9 @@
 import './style.css'
 import {EditorView, basicSetup} from 'codemirror'
+import {EditorState, Text} from '@codemirror/state'
 import {StreamLanguage} from '@codemirror/language'
 import {stex} from '@codemirror/legacy-modes/mode/stex'
-import {Compile, EnsureEngine, ExportPDF, OpenDocument, SaveDocument, SaveDocumentAs} from '../wailsjs/go/main/App'
+import {Compile, EnsureEngine, ExportPDF, OpenDocument, ProjectFiles, ReadDocument, SaveDocument, SaveDocumentAs, SetUnsaved} from '../wailsjs/go/main/App'
 import {EventsOn} from '../wailsjs/runtime/runtime'
 
 const DEBOUNCE_MS = 900
@@ -22,6 +23,7 @@ const LATEX_COMMANDS = [
     '\\textbf', '\\textit', '\\texttt', '\\emph', '\\underline',
     '\\item', '\\label', '\\ref', '\\pageref', '\\cite', '\\footnote',
     '\\includegraphics', '\\caption',
+    '\\input', '\\include', '\\bibliography', '\\bibliographystyle',
     '\\newpage', '\\clearpage', '\\newline',
     '\\frac', '\\sqrt', '\\sum', '\\int', '\\prod', '\\lim', '\\infty', '\\partial', '\\nabla',
     '\\left', '\\right',
@@ -95,34 +97,17 @@ let compiling = false
 // berikutnya yang lebih baru.
 let pendingAfterCurrent = false
 
-// currentPath null berarti dokumen belum pernah disimpan/dibuka dari disk
-// -- "Simpan" pada kondisi ini berperilaku sama dengan "Simpan sebagai"
-// (lihat handleSave). dirty melacak ada tidaknya perubahan SEJAK terakhir
-// dibuka/disimpan, ditampilkan lewat titik di judul (updateTitle) supaya
-// operator tahu kapan perlu menyimpan -- TIDAK ada pencegahan menutup
-// aplikasi dengan perubahan belum tersimpan pada increment ini (beda
-// fitur, butuh intersepsi window-close yang lebih rumit, lihat
-// ROADMAP.md), indikator ini murni visual.
-let currentPath = null
-let dirty = false
-// suppressDirty dipasang true SEBENTAR selagi loadContent mengganti isi
-// dokumen secara programatik (Buka/Baru) -- tanpa ini, penggantian isi
-// itu sendiri akan terhitung sebagai "perubahan operator" oleh
-// updateListener dan keliru menandai dokumen yang BARU SAJA dibuka dari
-// disk sebagai "belum disimpan".
-let suppressDirty = false
-// docGeneration dinaikkan setiap kali ADA perubahan operator sungguhan
-// (docChanged && !suppressDirty) -- dipakai handleSave/handleSaveAs untuk
-// tahu apakah editor masih berisi PERSIS isi yang baru saja ditulis ke
-// disk begitu await SaveDocument/SaveDocumentAs selesai. Tanpa ini: kalau
-// operator mengetik LAGI selagi penyimpanan masih berlangsung (mis. file
-// di network drive yang lambat), snapshot yang ditulis ke disk sudah basi
-// duluan sebelum tulisnya selesai, tapi kode yang cuma `dirty = false`
-// tanpa syarat akan menghapus indikator "belum disimpan" walau ketikan
-// TERBARU itu belum pernah tersimpan sama sekali -- operator bisa
-// mengira semuanya sudah aman padahal tidak. Ditemukan lewat code review
-// sebelum commit pertama fitur save/open ini.
-let docGeneration = 0
+// Satu dokumen bisa terdiri dari beberapa file. Tiap file yang pernah dibuka
+// punya buffer: {path, state, saved, eol, isNew}. state menyimpan isi, kursor,
+// dan riwayat undo selama file itu tidak tampil; saved adalah isi di disk, jadi
+// "belum disimpan" selalu hasil perbandingan. isNew berarti belum ada di disk.
+// mainBuf adalah dokumen utama yang dikompilasi, active yang sedang tampil.
+let buffers = []
+let mainBuf = null
+let active = null
+let files = [] // file yang dipanggil dokumen, dari ProjectFiles
+let filesRequest = 0
+let reportedUnsaved = false
 // fileOperationInProgress mencegah Buka/Simpan/Simpan sebagai/Baru
 // SALING TUMPANG TINDIH -- tanpa guard ini, dua shortcut/tombol yang
 // dipicu berdekatan bisa membuka beberapa dialog sekaligus, menjalankan
@@ -159,10 +144,115 @@ function fileNameOf(path) {
     return parts[parts.length - 1]
 }
 
+const samePath = (a, b) => (a ?? '').toLowerCase() === (b ?? '').toLowerCase()
+const bufferOf = (path) => buffers.find((b) => b.path && samePath(b.path, path))
+const docOf = (buf) => (buf === active ? view.state.doc : buf.state.doc)
+const isDirty = (buf) => (buf.isNew ? docOf(buf).length > 0 : !docOf(buf).eq(buf.saved))
+const textOf = (buf) => docOf(buf).sliceString(0, undefined, buf.eol)
+
+function makeBuffer(path, content, isNew = false) {
+    const state = EditorState.create({doc: content, extensions})
+    return {path, state, saved: state.doc, eol: content.includes('\r\n') ? '\r\n' : '\n', isNew}
+}
+
+// Dokumen utama beserta file lain yang isinya belum sama dengan di disk.
+function currentDocument() {
+    return {
+        path: mainBuf.path ?? '',
+        source: docOf(mainBuf).toString(),
+        buffers: buffers
+            .filter((b) => b !== mainBuf && (b.isNew || isDirty(b)))
+            .map((b) => ({path: b.path, content: docOf(b).toString()})),
+    }
+}
+
 function updateTitle() {
-    const name = fileNameOf(currentPath)
-    titleEl.textContent = dirty ? `${name} •` : name
-    titleEl.title = currentPath || '(belum pernah disimpan)'
+    const name = fileNameOf(mainBuf.path)
+    const unsaved = buffers.some(isDirty)
+    titleEl.textContent = unsaved ? `${name} •` : name
+    titleEl.title = mainBuf.path || '(belum pernah disimpan)'
+    if (unsaved !== reportedUnsaved) {
+        reportedUnsaved = unsaved
+        SetUnsaved(unsaved)
+    }
+    renderFiles()
+}
+
+// ---------- daftar file ----------
+const filePane = document.getElementById('file-pane')
+const fileList = document.getElementById('file-list')
+const fileNote = document.getElementById('file-note')
+
+function fileRow({name, path, buf, editable, exists, outside}) {
+    const li = document.createElement('li')
+    const el = document.createElement(editable ? 'button' : 'span')
+    const missing = !exists && !(buf && buf !== mainBuf && docOf(buf).length)
+    el.className = 'file'
+    el.textContent = name
+    el.title = (path || name) + (outside ? '\nDi luar folder dokumen: perubahannya ikut pratinjau setelah disimpan.' : '')
+    if (editable) {
+        el.type = 'button'
+        el.disabled = fileOperationInProgress
+        if (buf && buf === active) {
+            el.setAttribute('aria-current', 'true')
+        }
+        el.addEventListener('click', () => handleSelect(path))
+    }
+    const marks = []
+    if (missing) {
+        marks.push(editable ? 'belum ada, klik untuk membuat' : 'belum ada')
+        el.classList.add('missing')
+    }
+    if (buf && isDirty(buf)) {
+        marks.push('belum disimpan')
+    }
+    if (marks.length) {
+        const small = document.createElement('small')
+        small.textContent = marks.join(', ')
+        el.append(small)
+    }
+    li.append(el)
+    return li
+}
+
+let drawn = ''
+function renderFiles() {
+    const rows = files.map((f) => ({...f, buf: bufferOf(f.path)}))
+    // File yang tidak lagi dipanggil tetap tampil selama dibuka atau belum disimpan.
+    for (const buf of buffers) {
+        if (buf !== mainBuf && !rows.some((r) => r.buf === buf) && (buf === active || isDirty(buf))) {
+            rows.push({name: fileNameOf(buf.path), path: buf.path, buf, editable: true, exists: !buf.isNew})
+        }
+    }
+    filePane.hidden = !rows.length
+    fileNote.hidden = Boolean(mainBuf.path)
+    if (mainBuf.path) {
+        rows.unshift({name: fileNameOf(mainBuf.path), path: mainBuf.path, buf: mainBuf, editable: true, exists: true})
+    }
+    // Dipanggil tiap ketikan; DOM hanya disentuh kalau ada yang berubah.
+    const next = JSON.stringify([fileOperationInProgress, rows.map((r) => [r.name, r.path, r.exists, r.outside, r.buf === active, r.buf && isDirty(r.buf), r.buf && docOf(r.buf).length > 0])])
+    if (next === drawn) {
+        return
+    }
+    drawn = next
+    const focused = document.activeElement?.closest?.('#file-list') && document.activeElement.title
+    fileList.replaceChildren(...rows.map((r) => fileRow(mainBuf.path ? r : {...r, editable: false, exists: true})))
+    if (focused) {
+        [...fileList.querySelectorAll('button')].find((b) => b.title === focused)?.focus()
+    }
+}
+
+async function refreshFiles() {
+    const request = ++filesRequest
+    try {
+        const result = await ProjectFiles(currentDocument())
+        if (request === filesRequest) {
+            files = result ?? []
+            renderFiles()
+        }
+    } catch (err) {
+        console.error(err)
+    }
 }
 
 // b64ToBlobUrl mengubah string base64 (field `pdf` pada tectonic.Result --
@@ -187,8 +277,8 @@ async function runCompile(view) {
     compiling = true
     setStatus('mengompilasi...')
     try {
-        const source = view.state.doc.toString()
-        const result = await Compile(source)
+        refreshFiles()
+        const result = await Compile(currentDocument())
         if (result.ok && result.pdf) {
             const url = b64ToBlobUrl(result.pdf)
             pdfFrame.src = url
@@ -250,43 +340,43 @@ function scheduleCompile(view) {
 // diam, bukan digabung -- lihat dokumentasi @codemirror/autocomplete).
 const stexLanguage = StreamLanguage.define(stex)
 
-const view = new EditorView({
-    doc: DEFAULT_SOURCE,
-    extensions: [
-        basicSetup,
-        stexLanguage,
-        stexLanguage.data.of({autocomplete: latexCompletions}),
-        EditorView.updateListener.of((update) => {
-            if (update.docChanged) {
-                if (!suppressDirty) {
-                    docGeneration++
-                    dirty = true
-                    updateTitle()
-                }
-                scheduleCompile(view)
-            }
-        }),
-    ],
-    parent: document.getElementById('editor-pane'),
-})
+const extensions = [
+    basicSetup,
+    stexLanguage,
+    stexLanguage.data.of({autocomplete: latexCompletions}),
+    EditorView.updateListener.of((update) => {
+        if (update.docChanged) {
+            updateTitle()
+            scheduleCompile(view)
+        }
+    }),
+]
 
-// loadContent mengganti SELURUH isi editor secara programatik (dipakai
-// handleOpen dan handleNew) -- lihat suppressDirty untuk kenapa
-// penggantian ini sendiri tidak ikut menandai dokumen sebagai dirty.
-function loadContent(text, path) {
-    suppressDirty = true
-    view.dispatch({changes: {from: 0, to: view.state.doc.length, insert: text}})
-    suppressDirty = false
-    currentPath = path
-    dirty = false
+const view = new EditorView({parent: document.getElementById('editor-pane')})
+
+// show menampilkan satu buffer; yang ditinggalkan menyimpan kursor dan undo-nya.
+function show(buf) {
+    if (active) {
+        active.state = view.state
+    }
+    active = buf
+    view.setState(buf.state)
+    refreshFileButtonsDisabled()
     updateTitle()
 }
 
+// loadProject mengganti seluruh dokumen; first adalah file yang ditampilkan.
+function loadProject(main, others = [], first = main) {
+    active = null
+    mainBuf = main
+    buffers = [main, ...others]
+    files = []
+    show(first)
+    runCompile(view)
+}
+
 function confirmDiscardIfDirty(message) {
-    if (!dirty) {
-        return true
-    }
-    return confirm(message)
+    return !buffers.some(isDirty) || confirm(message)
 }
 
 const exportPdfBtn = document.getElementById('btn-export-pdf')
@@ -297,6 +387,7 @@ const fileButtons = [
     document.getElementById('btn-save-as'),
     exportPdfBtn,
 ]
+const saveAsBtn = document.getElementById('btn-save-as')
 
 // refreshFileButtonsDisabled menyalakan/mematikan tombol toolbar sesuai
 // DUA syarat independen: fileOperationInProgress (semua tombol, lihat
@@ -307,8 +398,11 @@ const fileButtons = [
 // "operasi file sedang berjalan atau tidak", tidak tahu soal PDF.
 function refreshFileButtonsDisabled() {
     fileButtons.forEach((b) => {
-        b.disabled = fileOperationInProgress || (b === exportPdfBtn && !lastPdfBase64)
+        b.disabled = fileOperationInProgress || (b === exportPdfBtn && !lastPdfBase64) || (b === saveAsBtn && active !== mainBuf)
     })
+    if (mainBuf) {
+        renderFiles()
+    }
 }
 
 // withFileOperation menyerialkan Buka/Simpan/Simpan sebagai/Baru/Ekspor
@@ -341,8 +435,13 @@ async function handleOpen() {
             if (result.cancelled) {
                 return
             }
-            loadContent(result.content, result.path)
-            runCompile(view)
+            const opened = makeBuffer(result.path, result.content)
+            if (samePath(result.main, result.path)) {
+                loadProject(opened)
+            } else {
+                loadProject(makeBuffer(result.main, await ReadDocument(result.main)), [opened], opened)
+            }
+            setStatus('membuka ' + fileNameOf(result.path))
         } catch (err) {
             showLog(String(err))
             setStatus('gagal membuka file')
@@ -350,49 +449,101 @@ async function handleOpen() {
     })
 }
 
+// handleSelect berpindah ke file lain milik dokumen. File yang belum disentuh
+// dibaca ulang, karena bisa saja sudah diubah dari program lain.
+async function handleSelect(path) {
+    await withFileOperation(async () => {
+        const file = files.find((f) => samePath(f.path, path))
+        let buf = bufferOf(path)
+        try {
+            if (!buf && file && !file.exists) {
+                buf = makeBuffer(path, '', true)
+                buffers.push(buf)
+            } else if (!buf || (!buf.isNew && !isDirty(buf))) {
+                const content = await ReadDocument(path)
+                if (!buf) {
+                    buf = makeBuffer(path, content)
+                    buffers.push(buf)
+                    scheduleCompile(view) // mungkin sudah beda dari pratinjau
+                } else if (!Text.of(content.split(/\r\n?|\n/)).eq(docOf(buf))) {
+                    const fresh = makeBuffer(path, content)
+                    if (buf === active) {
+                        view.setState(fresh.state)
+                    }
+                    Object.assign(buf, fresh)
+                    scheduleCompile(view)
+                }
+            }
+            if (buf !== active) {
+                show(buf)
+            }
+        } catch (err) {
+            showLog(String(err))
+            setStatus('gagal membuka file')
+        }
+    })
+    view.focus()
+}
+
+// saveBuffer mengingat persis isi yang ditulis. Ketikan selama penyimpanan
+// berjalan tetap terhitung belum disimpan.
+async function saveBuffer(buf) {
+    const doc = docOf(buf)
+    await SaveDocument(buf.path, textOf(buf))
+    buf.saved = doc
+    buf.isNew = false
+}
+
+// Simpan menulis semua file yang berubah, karena pratinjaunya juga memakai
+// semuanya.
 async function handleSave() {
-    if (!currentPath) {
+    if (!mainBuf.path) {
         return handleSaveAs()
     }
     await withFileOperation(async () => {
-        // Snapshot generation SEBELUM await -- lihat komentar docGeneration
-        // untuk kenapa ini wajib, bukan sekadar `dirty = false` tanpa
-        // syarat setelah save selesai.
-        const savedGeneration = docGeneration
-        const content = view.state.doc.toString()
+        const changed = buffers.filter((b) => isDirty(b) || (b.isNew && b === active))
         try {
-            await SaveDocument(currentPath, content)
-            if (docGeneration === savedGeneration) {
-                dirty = false
+            for (const buf of changed) {
+                await saveBuffer(buf)
             }
-            updateTitle()
-            setStatus('tersimpan')
+            setStatus(changed.length > 1 ? `${changed.length} file tersimpan` : 'tersimpan')
         } catch (err) {
             showLog(String(err))
             setStatus('gagal menyimpan')
         }
+        updateTitle()
+        refreshFiles()
     })
 }
 
 async function handleSaveAs() {
+    if (active !== mainBuf) {
+        setStatus('Simpan sebagai hanya untuk dokumen utama')
+        return
+    }
     await withFileOperation(async () => {
-        const savedGeneration = docGeneration
-        const content = view.state.doc.toString()
+        const others = buffers.filter((b) => b !== mainBuf && isDirty(b))
+        if (others.length && !confirm('File lain yang belum disimpan akan disimpan dulu di tempat asalnya. Lanjut?')) {
+            return
+        }
         try {
-            const result = await SaveDocumentAs(content)
-            if (result.cancelled) {
-                return
+            for (const buf of others) {
+                await saveBuffer(buf)
             }
-            currentPath = result.path
-            if (docGeneration === savedGeneration) {
-                dirty = false
+            const doc = docOf(mainBuf)
+            const result = await SaveDocumentAs(textOf(mainBuf))
+            if (!result.cancelled) {
+                mainBuf.path = result.path
+                mainBuf.saved = doc
+                buffers = [mainBuf]
+                setStatus('tersimpan')
+                runCompile(view)
             }
-            updateTitle()
-            setStatus('tersimpan')
         } catch (err) {
             showLog(String(err))
             setStatus('gagal menyimpan')
         }
+        updateTitle()
     })
 }
 
@@ -401,8 +552,7 @@ async function handleNew() {
         if (!confirmDiscardIfDirty('Ada perubahan belum disimpan. Buat dokumen baru dan buang perubahan ini?')) {
             return
         }
-        loadContent(DEFAULT_SOURCE, null)
-        runCompile(view)
+        loadProject(makeBuffer(null, DEFAULT_SOURCE))
     })
 }
 
@@ -452,8 +602,9 @@ EventsOn('engine:progress', (stage) => {
     setStatus(stage)
 })
 
-updateTitle()
-refreshFileButtonsDisabled()
+mainBuf = makeBuffer(null, DEFAULT_SOURCE)
+buffers = [mainBuf]
+show(mainBuf)
 setStatus('menyiapkan engine Tectonic (unduhan pertama bisa beberapa menit)...')
 EnsureEngine()
     .then(() => runCompile(view))
