@@ -20,6 +20,8 @@ Semua perubahan penting pada proyek ini dicatat di sini. Format mengikuti
 - **Peringatan saat aplikasi ditutup** dengan perubahan yang belum disimpan.
 - Jenis baris (CRLF/LF) file dipertahankan saat disimpan; tadinya selalu jadi LF.
 - Tectonic dijalankan tanpa jendela konsol.
+- Warna tulisan di editor disesuaikan dengan latar gelap; sebelumnya memakai warna
+  untuk latar terang. Kontras terendahnya 6,3 : 1 (diukur di browser).
 - Diuji: unit test, kompilasi sungguhan (`LATEX_STUDIO_LIVE=1 go test .`), dan
   aplikasi aslinya lewat DevTools: buka bab, ketik, bab baru, simpan, file diubah
   dari luar, undo per file, dan menutup aplikasi. Ketikan dan klik yang di bawah

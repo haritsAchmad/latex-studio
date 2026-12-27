@@ -1,7 +1,8 @@
 import './style.css'
 import {EditorView, basicSetup} from 'codemirror'
 import {EditorState, Text} from '@codemirror/state'
-import {StreamLanguage} from '@codemirror/language'
+import {HighlightStyle, StreamLanguage, syntaxHighlighting} from '@codemirror/language'
+import {tags} from '@lezer/highlight'
 import {stex} from '@codemirror/legacy-modes/mode/stex'
 import {Compile, EnsureEngine, ExportPDF, OpenDocument, ProjectFiles, ReadDocument, SaveDocument, SaveDocumentAs, SetUnsaved} from '../wailsjs/go/main/App'
 import {EventsOn} from '../wailsjs/runtime/runtime'
@@ -340,8 +341,29 @@ function scheduleCompile(view) {
 // diam, bukan digabung -- lihat dokumentasi @codemirror/autocomplete).
 const stexLanguage = StreamLanguage.define(stex)
 
+// Warna bawaan CodeMirror dibuat untuk latar terang.
+const darkColors = [
+    syntaxHighlighting(HighlightStyle.define([
+        {tag: tags.tagName, color: '#8ab4ff'}, // \perintah
+        {tag: tags.atom, color: '#8fdcb0'}, // argumen \begin, \usepackage, dst.
+        {tag: [tags.keyword, tags.standard(tags.variableName)], color: '#e0b0ff'}, // $ dan pembatas rumus
+        {tag: tags.special(tags.variableName), color: '#f2d08a'}, // isi rumus
+        {tag: [tags.number, tags.string], color: '#ffb38a'},
+        {tag: tags.bracket, color: '#b9c4d6'},
+        {tag: tags.comment, color: '#9aa8bf', fontStyle: 'italic'},
+        {tag: tags.invalid, color: '#ff8f8f'},
+    ])),
+    EditorView.theme({
+        '&': {color: 'var(--text)'},
+        '.cm-gutters': {backgroundColor: 'var(--bg-pane)', color: 'var(--text-dim)', borderRight: '1px solid var(--border)'},
+        '.cm-activeLine': {backgroundColor: '#ffffff0d'},
+        '.cm-activeLineGutter': {backgroundColor: '#ffffff14', color: 'var(--text)'},
+    }, {dark: true}),
+]
+
 const extensions = [
     basicSetup,
+    darkColors,
     stexLanguage,
     stexLanguage.data.of({autocomplete: latexCompletions}),
     EditorView.updateListener.of((update) => {

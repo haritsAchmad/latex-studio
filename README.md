@@ -182,7 +182,7 @@ biar pun belum ada huruf setelah `\`.
   yang berasal dari makro tidak muncul di daftar.
 - `biblatex` bawaannya memakai Biber, yang tidak ikut dengan Tectonic. Pakai
   `\bibliography` atau `backend=bibtex`.
-- Dialog pilih file dan popup autocomplete belum diuji otomatis.
+- Dialog pilih file belum diuji otomatis.
 - **`latex-studio.exe` (BUKAN installer-nya) tidak menampilkan metadata
   versi lewat PowerShell `Get-Item .VersionInfo`/.NET `FileVersionInfo`**
   -- CompanyName/ProductName/dst. semua kosong biar pun sudah diisi lewat
